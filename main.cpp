@@ -4,13 +4,33 @@
 #include <format>
 #include <string>
 #include <fstream>
+#include <mutex>
+#include <thread>
 
 namespace fs = std::filesystem;
 
 void log_message(const std::string& message)
 {
+    static std::mutex log_mtx;
+    std::lock_guard<std::mutex> lock(log_mtx);
+
     std::ofstream log_file("log.txt", std::ios::app);
-    log_file << std::format("{:%d-%m-%Y %H:%M:%S} ", std::chrono::system_clock::now()) << message << "\n";
+    const auto now = std::chrono::system_clock::now();
+    auto now_sec = std::chrono::floor<std::chrono::seconds>(now);
+    log_file << std::format("{:%d-%m-%Y %H:%M:%S} ", now_sec) << message << "\n";
+}
+
+void check_database(const fs::path& source)
+{
+    std::ifstream ifs(source, std::ios::in);
+    if (!fs::exists(source) || !ifs.is_open())
+    {
+        log_message("Database does not exist.");
+        std::cerr << "Database does not exist.\n";
+        return;
+    }
+
+    ifs.close();
 }
 
 bool is_drive_ready(const fs::path& p)
@@ -35,8 +55,7 @@ bool safe_create_directory(const fs::path& p, const std::string& cont)
     {
         log_message(ec.message());
 
-        std::cerr << cont << " FAILED: " << ec.message()
-            << " (Code: " << ec.value() << ")" << "\n";
+        std::cerr << cont << " FAILED: " << ec.message() << " (Code: " << ec.value() << ")" << "\n";
         return false;
     }
 
@@ -46,105 +65,67 @@ bool safe_create_directory(const fs::path& p, const std::string& cont)
     return true;
 }
 
-int main()
+void perform_backup(const fs::path& source, const fs::path& destination, const std::string& name)
 {
-    int choice = 0;
-    std::cout << "Enter 1 to backup database | 0 to exit.\n";
-    std::cin >> choice;
-
-    switch (choice)
+    if (!safe_create_directory(destination.parent_path(), name))
     {
-    case 1:
-        {
-            fs::path source = "C:/Users/Aser020/Documents/task_flow/task_flow/database.db";
-            std::ifstream ifs(source, std::ios::in);
-            if (!fs::exists(source) || !ifs.is_open())
-            {
-                log_message("Database does not exist.");
-                std::cerr << "Database does not exist.\n";
-                return 1;
-            }
-
-            ifs.close();
-
-            auto now = std::chrono::system_clock::now();
-            std::string formatted = std::format("{:%d-%m-%Y}", now);
-
-            fs::path backup_root = "E:\\database_backup";
-            fs::path backup_root_local = "D:\\backup";
-            fs::path target_dir = backup_root / formatted;
-            fs::path target_dir_local = backup_root_local / formatted;
-            fs::path destination = target_dir / "database_backup.db";
-            fs::path destination_local = target_dir_local / "database_backup.db";
-
-            if (safe_create_directory(target_dir, "Main directory"))
-            {
-                try
-                {
-                    auto space_info = fs::space(target_dir.root_path());
-                    if (space_info.available < file_size(source))
-                    {
-                        log_message("Not enough space on main disk.");
-                        std::cerr << "Not enough space on main disk.\n";
-                        return 1;
-                    }
-
-                    fs::copy_file(source, destination, fs::copy_options::overwrite_existing);
-                    log_message("Main database backup created.");
-                    std::cout << "Main database backup created.\n";
-                }
-                catch (const fs::filesystem_error& e)
-                {
-                    log_message("Main backup failed.");
-                    std::cerr << "Main backup failed: " << e.what() << '\n';
-                }
-            }
-            else
-            {
-                log_message("Skipping main backup.");
-                std::cerr << "Skipping main backup.\n";
-            }
-
-            if (safe_create_directory(target_dir_local, "Local directory"))
-            {
-                try
-                {
-                    auto space_info_local = fs::space(target_dir_local.root_path());
-                    if (space_info_local.available < file_size(source))
-                    {
-                        log_message("Not enough space on local disk.");
-                        std::cerr << "Not enough space.\n";
-                        return 1;
-                    }
-
-                    fs::copy_file(source, destination_local, fs::copy_options::overwrite_existing);
-                    log_message("Local directory backup created.");
-                    std::cout << "Local directory backup created.\n";
-                }
-                catch (const fs::filesystem_error& e)
-                {
-                    log_message("Local backup failed.");
-                    std::cerr << "Local backup failed: " << e.what() << '\n';
-                }
-            }
-            else
-            {
-                log_message("Skipping local backup.");
-                std::cerr << "Skipping local backup.\n";
-            }
-
-            break;
-        }
-
-    case 0:
-        std::exit(0);
-
-    default:
-        std::cerr << "Invalid choice.\n";
-        break;
+        return;
     }
 
-    system("pause");
+    std::error_code ec;
+    const auto space_info = fs::space(destination.root_path(), ec);
+    if (ec)
+    {
+        log_message(name + " FAILED: Cannot check disk space: " + ec.message());
+        return;
+    }
+
+    if (space_info.available < fs::file_size(source))
+    {
+        log_message(name + " FAILED: Not enough space.");
+        return;
+    }
+
+    try
+    {
+        fs::copy_file(source, destination, fs::copy_options::overwrite_existing);
+        log_message(name + " backup created successfully.");
+        std::cout << name << " backup successful.\n";
+    }
+    catch (const fs::filesystem_error& e)
+    {
+        log_message(name + " FAILED: " + e.what());
+    }
+}
+
+struct backupConfig
+{
+    fs::path root;
+    std::string name;
+
+    [[nodiscard]] fs::path get_destination(const std::string& date) const
+    {
+        return root / date / "backup_database.db";
+    }
+};
+
+int main()
+{
+    const fs::path source = "C:/Users/Aser020/Documents/task_flow/task_flow/database.db";
+
+    const std::string formatted = std::format("{:%d-%m-%Y}", std::chrono::system_clock::now());
+
+    const std::vector<backupConfig> configs = {
+        {"D:\\backup", "Local"},
+        {"E:\\database_backup", "Main"}
+    };
+
+    std::vector<std::jthread> workers;
+
+    for (const auto& config : configs)
+    {
+        workers.emplace_back(perform_backup, source, config.get_destination(formatted), config.name);
+    }
 
     return 0;
 }
