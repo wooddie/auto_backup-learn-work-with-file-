@@ -17,7 +17,7 @@ void log_message(const std::string& message)
     std::ofstream log_file("log.txt", std::ios::app);
     const auto now = std::chrono::system_clock::now();
     auto now_sec = std::chrono::floor<std::chrono::seconds>(now);
-    log_file << std::format("{:%d-%m-%Y %H:%M:%S} ", now_sec) << message << "\n";
+    log_file << std::format("{:%d-%m-%Y %H:%M:%S} ", now_sec) << ": " << message << "\n";
 }
 
 void check_database(const fs::path& source)
@@ -102,6 +102,18 @@ struct backupConfig
 {
     fs::path root;
     std::string name;
+    //int retention_days = 30;
+
+    void cleanup() const
+    {
+        for (const auto& entry : fs::directory_iterator(root))
+        {
+            if (entry.is_directory())
+            {
+                log_message(entry.path().lexically_normal().filename().string());
+            }
+        }
+    }
 
     [[nodiscard]] fs::path get_destination(const std::string& date) const
     {
@@ -124,6 +136,8 @@ int main()
 
     for (const auto& config : configs)
     {
+        config.cleanup();
+
         workers.emplace_back(perform_backup, source, config.get_destination(formatted), config.name);
     }
 
