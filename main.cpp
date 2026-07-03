@@ -6,6 +6,9 @@
 #include <fstream>
 #include <mutex>
 #include <thread>
+#include <sstream>
+#include <ctime>
+#include <iomanip>
 
 namespace fs = std::filesystem;
 
@@ -98,11 +101,28 @@ void perform_backup(const fs::path& source, const fs::path& destination, const s
     }
 }
 
+std::chrono::system_clock::time_point parse_date(const std::string& date_str)
+{
+    std::tm tm = {};
+    std::istringstream ss(date_str);
+
+    ss >> std::get_time(&tm, "%d-%m-%Y");
+
+    if (ss.fail())
+    {
+        return std::chrono::system_clock::time_point::min();
+    }
+
+    std::time_t tt = std::mktime(&tm);
+
+    return std::chrono::system_clock::from_time_t(tt);
+}
+
 struct backupConfig
 {
     fs::path root;
     std::string name;
-    //int retention_days = 30;
+    int retention_days = 30;
 
     void cleanup() const
     {
@@ -110,7 +130,20 @@ struct backupConfig
         {
             if (entry.is_directory())
             {
-                log_message(entry.path().lexically_normal().filename().string());
+                auto folder_time = parse_date(entry.path().filename().string());
+
+                if (folder_time == std::chrono::system_clock::time_point::min())
+                {
+                    continue;
+                }
+                auto now = std::chrono::system_clock::now();
+
+                auto diff = std::chrono::duration_cast<std::chrono::days>(now - folder_time).count();
+
+                if (diff > retention_days)
+                {
+                    fs::remove_all(entry.path());
+                }
             }
         }
     }
